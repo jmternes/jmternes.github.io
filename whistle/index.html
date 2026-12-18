@@ -64,7 +64,7 @@ input[type=range]{width:100%;min-height:44px;accent-color:var(--sun)}
 <div id="panel">
   <section id="home">
     <h2 id="songTitle"></h2>
-    <p>Your whistle steers the bird. Keep it inside each note as the note flies past. Any octave counts.</p>
+    <p>Your whistle steers the bird. Keep it inside each note as the note flies past. Any octave counts. (Version 3)</p>
     <p id="err" role="alert" hidden></p>
     <div class="row">
       <button class="main" id="goMic">Use my microphone</button>
@@ -227,15 +227,39 @@ function boot() {
 }
 const outLat = () => ctx ? (ctx.outputLatency || ctx.baseLatency || 0) : 0;
 const hz = m => 440 * 2 ** ((m - 69) / 12);
-async function openMic() {
+let micNodes = [], silentAt = 0, tries = 0, opening = false;
+function closeMic() {
+  for (const n of micNodes) n.disconnect();
+  stream?.getTracks().forEach(t => t.stop());
+  micNodes = []; stream = analyser = null;
+}
+// Safe to call before every song: reuses a healthy microphone, replaces a dead one.
+async function openMic(fresh) {
   if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), {name: 'Insecure'});
-  // These three clean up speech. They treat a steady whistle as noise, so all off.
-  stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
-  // The backing sits below 500 Hz and whistles sit above it: cut the lows before listening.
-  const src = ctx.createMediaStreamSource(stream), h1 = ctx.createBiquadFilter(), h2 = ctx.createBiquadFilter();
-  for (const h of [h1, h2]) { h.type = 'highpass'; h.frequency.value = 520; }
-  analyser = ctx.createAnalyser(); analyser.fftSize = 2048; buf = new Float32Array(2048);
-  src.connect(h1).connect(h2).connect(analyser);
+  opening = true;
+  try {
+    const track = stream?.getAudioTracks()[0];
+    if (fresh || !track || track.readyState !== 'live' || track.muted) {
+      closeMic();
+      // These three clean up speech. They treat a steady whistle as noise, so all off.
+      stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
+    }
+    for (const n of micNodes) n.disconnect();
+    // The backing sits below 500 Hz and whistles sit above it: cut the lows before listening.
+    const src = ctx.createMediaStreamSource(stream), h1 = ctx.createBiquadFilter(), h2 = ctx.createBiquadFilter();
+    for (const h of [h1, h2]) { h.type = 'highpass'; h.frequency.value = 520; }
+    analyser = ctx.createAnalyser(); analyser.fftSize = 2048; buf = new Float32Array(2048);
+    src.connect(h1).connect(h2).connect(analyser);
+    micNodes = [src, h1, h2];
+    floor = .001; recent = []; held = null; lastOn = -9; silentAt = 0;
+  } finally { opening = false; }
+}
+// A working microphone always has a little hiss. Pure zeros mean the phone cut it off.
+function watchMic(rms) {
+  const now = performance.now();
+  if (rms > 1e-6) { silentAt = 0; return; }
+  silentAt ||= now;
+  if (now - silentAt > 1200 && tries < 3 && !opening) { tries++; silentAt = 0; openMic(true).catch(() => {}); }
 }
 function tone(dest, m, at, dur, vol, type = 'triangle', soft = .02) {
   const o = ctx.createOscillator(), g = ctx.createGain();
@@ -247,23 +271,25 @@ function tone(dest, m, at, dur, vol, type = 'triangle', soft = .02) {
   o.connect(g).connect(dest); o.start(at); o.stop(at + dur + .25);
 }
 function stopSong() { bus?.disconnect(); guideBus?.disconnect(); bus = guideBus = null; }
-function playSong() {
-  stopSong();
+// Plays from any beat, after a four-beat count-in.
+function playSong(from = 0) {
+  stopSong(); startAt = from;
   // With a live mic the music stays low, out of the whistle's way. By touch there is
   // no mic, so lift it an octave to where phone speakers are loud.
   const up = input === 'touch' ? 12 : 0;
   bus = ctx.createBiquadFilter(); bus.type = 'lowpass'; bus.frequency.value = up ? 3000 : 700; bus.connect(out);
   guideBus = ctx.createGain(); guideBus.gain.value = $('guide').checked ? 1 : 0; guideBus.connect(out);
   const lead = 4, root = tonic();
-  t0 = ctx.currentTime + .15 + lead * spb;
-  for (let i = 0; i < lead; i++) tone(out, i ? 64 : 71, t0 - (lead - i)*spb, .09, .35, 'sine', .004);
+  t0 = ctx.currentTime + .15 + lead * spb - from;
+  for (let i = 0; i < lead; i++) tone(out, i ? 64 : 71, t0 + from - (lead - i)*spb, .09, .35, 'sine', .004);
   song.chords.trim().split(/\s+/).forEach((c, i) => {
+    if (i*spb < from - .01) return;
     const [bass, tones] = CHORD[c], at = t0 + i*spb;
     if (i % 2 === 0) tone(bus, root - 12 + bass + up, at, spb*1.8, .34);
     for (const s of tones) tone(bus, root + s + up, at, spb*.8, i % 4 ? .07 : .1);
   });
   // Sine only: no upper harmonics for an open mic to mistake for the player.
-  for (const n of notes) tone(guideBus, n.m + up, t0 + n.t, n.end - n.t, up ? .3 : .2, up ? 'triangle' : 'sine', .03);
+  for (const n of notes) if (n.end > from + .01) tone(guideBus, n.m + up, t0 + Math.max(n.t, from), n.end - Math.max(n.t, from), up ? .3 : .2, up ? 'triangle' : 'sine', .03);
 }
 
 /* ---------- Player input ---------- */
@@ -278,9 +304,10 @@ function readPitch(ref) {
     }
     return m;
   }
+  if (!analyser || opening) return null;
   analyser.getFloatTimeDomainData(buf);
-  const p = detectPitch(buf, ctx.sampleRate);
-  if (p.clarity < .5) floor = Math.min(.02, floor*.97 + p.rms*.03);
+  const p = detectPitch(buf, ctx.sampleRate); watchMic(p.rms);
+  if (p.clarity < .5) floor = Math.min(.008, floor*.97 + p.rms*.03);
   if (p.clarity > .82 && p.rms > Math.max(.0015, floor*1.6)) {
     recent.push(69 + 12*Math.log2(p.f / 440)); if (recent.length > 3) recent.shift();
     m = [...recent].sort((a, b) => a - b)[recent.length >> 1];
@@ -291,7 +318,7 @@ function readPitch(ref) {
 }
 
 /* ---------- Game state ---------- */
-let score, streak, maxStreak, lean, leanN, lastJ, trail = [], pops = [], bird = {m: 0, on: false, ok: false}, freshAt = -9;
+let startAt = 0, pausedAt = 0, score, streak, maxStreak, lean, leanN, lastJ, trail = [], pops = [], bird = {m: 0, on: false, ok: false}, freshAt = -9;
 function reset() {
   buildChart(); score = streak = maxStreak = lean = leanN = 0; lastJ = -9; trail = []; pops = []; hud();
 }
@@ -299,7 +326,7 @@ const mult = () => Math.min(4, 1 + Math.floor(streak / 8));
 function hud() { $('hScore').textContent = score.toLocaleString(); $('hStreak').textContent = streak; $('hMult').textContent = '×' + mult(); }
 function judge(tj, m) {
   const dt = Math.min(.1, Math.max(0, tj - lastJ)); lastJ = tj;
-  const n = tj >= 0 && tj < total ? noteAt(tj) : null;
+  const n = tj >= startAt && tj < total ? noteAt(tj) : null;
   let ok = false;
   if (n && m != null) {
     const c = (m - n.m) * 100;
@@ -344,8 +371,9 @@ function fail(e) {
 async function enter(kind) {
   $('err').hidden = true; save();
   // iOS mutes web audio with the silent switch unless the page says it is media.
-  if (navigator.audioSession) try { navigator.audioSession.type = kind === 'mic' || stream ? 'play-and-record' : 'playback'; } catch {}
-  try { await boot(); if (kind === 'mic' && !stream) await openMic(); } catch (e) { return fail(e); }
+  const want = kind === 'mic' ? 'play-and-record' : 'playback';
+  if (navigator.audioSession && navigator.audioSession.type !== want) try { navigator.audioSession.type = want; } catch {}
+  try { await boot(); tries = 0; if (kind === 'mic') await openMic(true); } catch (e) { return fail(e); }
   input = kind;
   if (kind === 'touch' && !whistle) {
     const o = ctx.createOscillator(), g = ctx.createGain(); g.gain.value = 0;
@@ -358,8 +386,26 @@ async function enter(kind) {
   [0, 4, 7].forEach((s, i) => tone(out, tonic() + 12 + s, ctx.currentTime + .08 + i*.13, .16, .3)); // you should hear this
   go('warm');
 }
-function startSong() { ctx.resume(); save(); reset(); playSong(); go('play'); }
-function pause() { if (mode === 'play') { ctx.suspend(); go('paused'); } }
+async function ready() { // wake the sound and the microphone before any music starts
+  await ctx.resume(); tries = 0;
+  if (input === 'mic') await openMic();
+}
+async function startSong() {
+  save();
+  try { await ready(); } catch (e) { go('home'); return fail(e); }
+  reset(); playSong(); go('play');
+}
+function pause() {
+  if (mode !== 'play') return;
+  // Not ctx.suspend(): iPhones can drop the microphone when the audio system is frozen.
+  pausedAt = Math.max(startAt, Math.floor((ctx.currentTime - t0 - outLat()) / spb) * spb);
+  stopSong(); whistle?.g.gain.setTargetAtTime(0, ctx.currentTime, .01);
+  go('paused');
+}
+async function resume() {
+  try { await ready(); } catch (e) { go('home'); return fail(e); }
+  trail = []; pops = []; playSong(pausedAt); lastJ = startAt; go('play');
+}
 function finish() {
   stopSong();
   const hits = notes.filter(n => n.grade === 'Perfect' || n.grade === 'Good').length, share = hits / notes.length;
@@ -491,7 +537,7 @@ function draw(t, time) {
     const k = (performance.now() - p.at)/650; font(19, 900); g.textAlign = 'left'; g.textBaseline = 'middle'; g.globalAlpha = 1 - k*k;
     g.fillStyle = C.ink; g.fillText(p.text, Math.max(8, hitX - 34*bs - g.measureText(p.text).width), Math.max(16, yOf(p.m) - h/2 - 14 - (calm ? 0 : k*16))); g.globalAlpha = 1;
   }
-  if (mode === 'play' && t < 0) { font(Math.min(120, H*.3), 900); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = C.cream; g.fillText(Math.min(4, Math.ceil(-t/spb)), W*.6, H*.3); }
+  if (mode === 'play' && t < startAt) { font(Math.min(120, H*.3), 900); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = C.cream; g.fillText(Math.min(4, Math.ceil((startAt - t)/spb)), W*.6, H*.3); }
 }
 
 /* ---------- Loop ---------- */
@@ -515,7 +561,7 @@ function frame(ms) {
     if (m != null) { bird.m += (m - bird.m)*.5; trail.push({t: shown, m: bird.m, ok: true}); if (trail.length > 200) trail.shift(); }
     if (mode === 'cal') runCal(m != null);
     else if (m != null) { $('heard').textContent = `Hearing ${nameOf(m)}`; freshAt = time; }
-    else if (time - freshAt > .6) $('heard').textContent = input === 'mic' ? 'Listening…' : 'Press and hold the sky';
+    else if (time - freshAt > .6) $('heard').textContent = input === 'mic' ? (opening || tries && silentAt ? 'Reconnecting the microphone…' : 'Listening…') : 'Press and hold the sky';
   } else if (mode === 'play') {
     const t = ctx.currentTime - t0 - outLat(), tj = t - (input === 'mic' ? lag() : 0), n = noteAt(tj);
     const m = readPitch(n.m), ok = judge(tj, m);
@@ -523,7 +569,7 @@ function frame(ms) {
     if (m != null) {
       bird.m += (m - bird.m)*.55;
       trail.push({t: tj, m, ok}); if (trail.length > 400) trail.shift();
-      if (!ok && tj > 0 && tj - n.t > .15) bird.hint = m > n.m ? 'Too high' : 'Too low';
+      if (!ok && tj > startAt && tj - n.t > .15) bird.hint = m > n.m ? 'Too high' : 'Too low';
     }
     shown = t;
     if (tj > total + .7) finish();
@@ -539,8 +585,8 @@ $('start').onclick = $('restart').onclick = $('again').onclick = startSong;
 $('calib').onclick = startCal;
 $('calStop').onclick = () => { cal = null; go('warm'); };
 $('pause').onclick = pause;
-$('resume').onclick = async () => { await ctx.resume(); go('play'); };
-for (const b of document.querySelectorAll('.back')) b.onclick = () => { stopSong(); ctx?.resume(); whistle?.g.gain.setTargetAtTime(0, ctx.currentTime, .01); reset(); attract = 0; go('home'); };
+$('resume').onclick = resume;
+for (const b of document.querySelectorAll('.back')) b.onclick = () => { stopSong(); closeMic(); whistle?.g.gain.setTargetAtTime(0, ctx.currentTime, .01); reset(); attract = 0; go('home'); };
 $('lag').oninput = () => { showLag(); save(); };
 for (const id of ['speed','tol','key','guide']) $(id).onchange = () => { save(); buildChart(); trail = []; };
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
