@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Whistle Along</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Grandstander:wght@500;700;900&display=swap">
+<style>
+/* Morning sky, telephone wires for a staff, poles for bar lines. Poppy is only ever the bird and misses. */
+:root{color-scheme:dark;--ink:#06343f;--ink2:#0b4a58;--cream:#fdf6e3;--soft:#a9d5d3;--sun:#ffd23e;--poppy:#ff5535}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--ink);color:var(--cream);font:500 16px/1.45 Grandstander,"Trebuchet MS",sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button{min-height:48px;padding:8px 20px;border:2px solid var(--soft);border-radius:14px;background:none;cursor:pointer;font-weight:700}
+button.main{background:var(--sun);border-color:var(--sun);color:var(--ink)}
+button:hover{border-color:var(--cream)}
+:focus-visible{outline:3px solid var(--cream);outline-offset:2px}
+[hidden]{display:none!important}
+header{display:flex;align-items:center;gap:16px;padding:8px 16px;min-height:64px}
+header h1{margin:0;font-size:24px;font-weight:900;line-height:1.05;margin-right:auto}
+header dl{display:flex;gap:20px;margin:0;text-align:right}
+header dt{font-size:13px;color:var(--soft);line-height:1.1}
+header dd{margin:0;font-size:22px;font-weight:900;line-height:1.1;font-variant-numeric:tabular-nums}
+header button{padding:4px 14px;min-height:44px}
+#stage{flex:1 1 0;min-height:190px;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.touch canvas{touch-action:none;cursor:ns-resize}
+#panel{padding:18px 16px max(18px,env(safe-area-inset-bottom));overflow-y:auto;flex:0 1 auto}
+#panel section{max-width:860px;margin:auto;display:grid;gap:14px}
+h2{margin:0;font-size:30px;font-weight:900;line-height:1.05}
+p{margin:0;max-width:62ch}
+.row{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:center}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px 14px}
+label{display:grid;gap:4px;font-size:14px;color:var(--soft)}
+select{min-height:44px;padding:0 10px;border-radius:10px;border:2px solid var(--ink2);background:var(--ink2);color:var(--cream);font-size:16px}
+label.check{display:flex;align-items:center;gap:10px;font-size:16px;color:var(--cream);min-height:44px}
+label.check input{width:22px;height:22px;accent-color:var(--sun)}
+input[type=range]{width:100%;min-height:44px;accent-color:var(--sun)}
+#err{background:var(--cream);color:var(--ink);padding:10px 14px;border-radius:12px}
+#heard{font-size:22px;font-weight:900;color:var(--sun)}
+#dots{display:flex;gap:10px}
+#dots i{width:22px;height:22px;border-radius:50%;background:var(--ink2)}
+#dots i.beat{background:var(--soft)}#dots i.got{background:var(--sun)}
+.stats{display:flex;flex-wrap:wrap;gap:8px 32px;margin:0}
+.stats dt{font-size:14px;color:var(--soft)}.stats dd{margin:0;font-size:26px;font-weight:900;line-height:1.1}
+@media(max-width:480px){header h1{font-size:20px}header{gap:12px}header dl{gap:14px}header dd{font-size:19px}h2{font-size:26px}}
+@media(max-height:560px){#panel{max-height:62vh}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Whistle Along</h1>
+  <dl id="hud" hidden>
+    <div><dt>Streak</dt><dd id="hStreak">0</dd></div>
+    <div><dt>Bonus</dt><dd id="hMult">×1</dd></div>
+    <div><dt>Score</dt><dd id="hScore">0</dd></div>
+  </dl>
+  <button id="pause" hidden>Pause</button>
+</header>
+
+<div id="stage"><canvas id="cv" role="img" aria-label="Notes scroll left along telephone wires toward a red bird. The bird rises and falls with your pitch."></canvas></div>
+
+<div id="panel">
+  <section id="home">
+    <h2 id="songTitle"></h2>
+    <p>Your whistle steers the bird. Keep it inside each note as the note flies past. Any octave counts.</p>
+    <p id="err" role="alert" hidden></p>
+    <div class="row">
+      <button class="main" id="goMic">Use my microphone</button>
+      <button id="goTouch">Play by touch</button>
+    </div>
+    <div class="opts">
+      <label for="speed">Speed<select id="speed"><option value=".75">Slow</option><option value="1" selected>Normal</option><option value="1.25">Fast</option></select></label>
+      <label for="tol">Note size<select id="tol"><option value="90">Wide (easy)</option><option value="60" selected>Medium</option><option value="35">Narrow (hard)</option></select></label>
+      <label for="key">Key<select id="key"><option value="-4">B♭ (lowest)</option><option value="-2">C</option><option value="0" selected>D</option><option value="2">E</option><option value="3">F (highest)</option></select></label>
+      <label class="check" for="guide"><input type="checkbox" id="guide" checked>Play the melody</label>
+    </div>
+  </section>
+
+  <section id="warm" hidden>
+    <h2>Warm up</h2>
+    <p id="warmTip"></p>
+    <p id="heard" aria-live="off">Listening…</p>
+    <div class="row">
+      <button class="main" id="start">Start the song</button>
+      <button id="calib">Check timing</button>
+      <button class="back">Back</button>
+    </div>
+    <label for="lag"><span>Timing delay: <b id="lagV"></b></span><input type="range" id="lag" min="-50" max="400" step="5"></label>
+  </section>
+
+  <section id="cal" hidden>
+    <h2>Check timing</h2>
+    <p id="calTip">Make one short chirp on each beep.</p>
+    <div id="dots"></div>
+    <div class="row"><button id="calStop">Cancel</button></div>
+  </section>
+
+  <section id="paused" hidden>
+    <h2>Paused</h2>
+    <div class="row">
+      <button class="main" id="resume">Keep going</button>
+      <button id="restart">Start over</button>
+      <button class="back">Quit</button>
+    </div>
+  </section>
+
+  <section id="done" hidden aria-live="polite">
+    <h2 id="dTitle"></h2>
+    <dl class="stats">
+      <div><dt>Score</dt><dd id="dScore"></dd></div>
+      <div><dt>Best so far</dt><dd id="dBest"></dd></div>
+      <div><dt>Notes hit</dt><dd id="dNotes"></dd></div>
+      <div><dt>Longest streak</dt><dd id="dStreak"></dd></div>
+    </dl>
+    <p id="dLean"></p>
+    <div class="row"><button class="main" id="again">Play again</button><button class="back">Change options</button></div>
+  </section>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+
+/* ---------- Songs ----------
+   Written in C: letter + beats. Lowercase = the octave below. "|" is ignored.
+   Chords are one name per beat. Add another object to SONGS to add a song. */
+const SONGS = [{
+  title: 'Ode to Joy', by: 'Beethoven', bpm: 96, bar: 4,
+  melody: `E1 E1 F1 G1 | G1 F1 E1 D1 | C1 C1 D1 E1 | E1.5 D.5 D2
+           E1 E1 F1 G1 | G1 F1 E1 D1 | C1 C1 D1 E1 | D1.5 C.5 C2
+           D1 D1 E1 C1 | D1 E.5 F.5 E1 C1 | D1 E.5 F.5 E1 D1 | C1 D1 g2
+           E1 E1 F1 G1 | G1 F1 E1 D1 | C1 C1 D1 E1 | D1.5 C.5 C2`,
+  chords: `C C C C  G G C G  Am Am G C  C C G G
+           C C C C  G G C G  Am Am G C  G G C C
+           G G C C  G G C C  G G E E    Am D G G
+           C C C C  G G C G  Am Am G C  G G C C`
+}];
+const SEMI = {C:0, D:2, E:4, F:5, G:7, A:9, B:11};
+const CHORD = { // [bass, voicing], semitones from the tonic
+  C:[0,[-5,0,4]], G:[-5,[-5,-1,2]], Am:[-3,[-3,0,4]], D:[-10,[-6,0,2]], E:[-8,[-4,-1,2]]
+};
+const song = SONGS[0];
+$('songTitle').textContent = `${song.title}, ${song.by}`;
+
+/* ---------- Settings ---------- */
+const SAVE = 'whistle-along';
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(SAVE)) || {}; } catch {}
+for (const id of ['speed','tol','key']) if (saved[id] != null) { $(id).value = saved[id]; if (!$(id).value) $(id).selectedIndex = 1; }
+if (saved.guide === false) $('guide').checked = false;
+$('lag').value = saved.lag ?? 45;
+let best = saved.best || 0;
+const save = () => { try { localStorage.setItem(SAVE, JSON.stringify({speed:$('speed').value, tol:$('tol').value, key:$('key').value, guide:$('guide').checked, lag:+$('lag').value, best})); } catch {} };
+const lag = () => +$('lag').value / 1000;
+const tol = () => +$('tol').value;
+const tonic = () => 62 + +$('key').value;
+const showLag = () => $('lagV').textContent = $('lag').value + ' ms';
+showLag();
+
+/* ---------- Chart ---------- */
+let notes = [], spb = .6, total = 0, bars = [], wires = [], lo = 0, hi = 12;
+function buildChart() {
+  spb = 60 / (song.bpm * +$('speed').value);
+  const root = tonic(); let b = 0;
+  notes = song.melody.match(/[A-Ga-g][\d.]+/g).map(tok => {
+    const L = tok[0], beats = +tok.slice(1), up = L.toUpperCase();
+    const n = {m: root + SEMI[up] - (L === up ? 0 : 12), beats, t: b*spb, end: (b+beats)*spb, hit: 0, seg: [], done: false, grade: ''};
+    b += beats; return n;
+  });
+  total = b * spb;
+  bars = Array.from({length: b/song.bar + 1}, (_, i) => i*song.bar*spb);
+  wires = [...new Set(notes.map(n => n.m))].sort((x, y) => x - y);
+  lo = wires[0] - 1.8; hi = wires.at(-1) + 2.2;
+}
+buildChart();
+const noteAt = t => notes.find(n => t < n.end) || notes.at(-1);
+const NAMES = {'#': ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'], b: ['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B']};
+const nameOf = m => NAMES[[-4,3].includes(+$('key').value) ? 'b' : '#'][((Math.round(m) % 12) + 12) % 12];
+const foldTo = (m, ref) => m + 12 * Math.round((ref - m) / 12); // same note name, nearest octave
+
+/* ---------- Pitch detection ----------
+   A whistle is nearly a sine wave, so a short window is enough. This is the
+   McLeod method: normalised autocorrelation, first strong peak, then refined
+   against later periods for accuracy at high pitch. */
+const nsdf = new Float32Array(256);
+function detectPitch(buf, sr) {
+  const W = Math.min(buf.length, Math.round(sr * .023)), o = buf.length - W;
+  const maxLag = Math.min(250, Math.ceil(sr / 480)), minLag = Math.max(4, Math.floor(sr / 4600));
+  let e = 0;
+  for (let i = 0; i < W; i++) e += buf[o+i] * buf[o+i];
+  const rms = Math.sqrt(e / W);
+  if (rms < 1e-5) return {rms, clarity: 0, f: 0};
+  for (let L = 0; L <= maxLag + 1; L++) {
+    let ac = 0, en = 0;
+    for (let i = o, j = o + L; j < buf.length; i++, j++) { ac += buf[i]*buf[j]; en += buf[i]*buf[i] + buf[j]*buf[j]; }
+    nsdf[L] = en ? 2*ac/en : 0;
+  }
+  const peak = L => { // parabola through three points
+    const a = nsdf[L-1], b = nsdf[L], c = nsdf[L+1], d = a - 2*b + c, s = d ? (a - c) / (2*d) : 0;
+    return [L + s, b - (a - c)*s/4];
+  };
+  let L = 1; while (L < maxLag && nsdf[L] > 0) L++;
+  const tops = []; let top = 0;
+  for (; L <= maxLag; L++) if (L >= minLag && nsdf[L] > 0 && nsdf[L] >= nsdf[L-1] && nsdf[L] > nsdf[L+1]) {
+    const p = peak(L); tops.push(p); top = Math.max(top, p[1]);
+  }
+  const first = tops.find(p => p[1] >= top * .9);
+  if (!first) return {rms, clarity: 0, f: 0};
+  let tau = first[0];
+  for (let k = 2; k * tau < maxLag; k++) {
+    const near = tops.find(p => Math.abs(p[0] - k*tau) < 1.2);
+    if (!near) break;
+    tau = near[0] / k;
+  }
+  return {rms, clarity: Math.min(1, first[1]), f: sr / tau};
+}
+
+/* ---------- Audio ---------- */
+let ctx, out, bus, guideBus, analyser, buf, stream, whistle, t0 = 0;
+function boot() {
+  if (ctx) return ctx.resume();
+  ctx = new (window.AudioContext || window.webkitAudioContext)({latencyHint: 'interactive'});
+  out = ctx.createDynamicsCompressor(); const loud = ctx.createGain(); loud.gain.value = 1.3; out.connect(loud).connect(ctx.destination);
+  return ctx.resume();
+}
+const outLat = () => ctx ? (ctx.outputLatency || ctx.baseLatency || 0) : 0;
+const hz = m => 440 * 2 ** ((m - 69) / 12);
+async function openMic() {
+  if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), {name: 'Insecure'});
+  // These three clean up speech. They treat a steady whistle as noise, so all off.
+  stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
+  // The backing sits below 500 Hz and whistles sit above it: cut the lows before listening.
+  const src = ctx.createMediaStreamSource(stream), h1 = ctx.createBiquadFilter(), h2 = ctx.createBiquadFilter();
+  for (const h of [h1, h2]) { h.type = 'highpass'; h.frequency.value = 520; }
+  analyser = ctx.createAnalyser(); analyser.fftSize = 2048; buf = new Float32Array(2048);
+  src.connect(h1).connect(h2).connect(analyser);
+}
+function tone(dest, m, at, dur, vol, type = 'triangle', soft = .02) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type; o.frequency.value = hz(m);
+  g.gain.setValueAtTime(0, at);
+  g.gain.linearRampToValueAtTime(vol, at + soft);
+  g.gain.setTargetAtTime(vol * .45, at + soft, dur * .35);
+  g.gain.setTargetAtTime(0, at + dur * .88, .035);
+  o.connect(g).connect(dest); o.start(at); o.stop(at + dur + .25);
+}
+function stopSong() { bus?.disconnect(); guideBus?.disconnect(); bus = guideBus = null; }
+function playSong() {
+  stopSong();
+  // With a live mic the music stays low, out of the whistle's way. By touch there is
+  // no mic, so lift it an octave to where phone speakers are loud.
+  const up = input === 'touch' ? 12 : 0;
+  bus = ctx.createBiquadFilter(); bus.type = 'lowpass'; bus.frequency.value = up ? 3000 : 700; bus.connect(out);
+  guideBus = ctx.createGain(); guideBus.gain.value = $('guide').checked ? 1 : 0; guideBus.connect(out);
+  const lead = 4, root = tonic();
+  t0 = ctx.currentTime + .15 + lead * spb;
+  for (let i = 0; i < lead; i++) tone(out, i ? 64 : 71, t0 - (lead - i)*spb, .09, .35, 'sine', .004);
+  song.chords.trim().split(/\s+/).forEach((c, i) => {
+    const [bass, tones] = CHORD[c], at = t0 + i*spb;
+    if (i % 2 === 0) tone(bus, root - 12 + bass + up, at, spb*1.8, .34);
+    for (const s of tones) tone(bus, root + s + up, at, spb*.8, i % 4 ? .07 : .1);
+  });
+  // Sine only: no upper harmonics for an open mic to mistake for the player.
+  for (const n of notes) tone(guideBus, n.m + up, t0 + n.t, n.end - n.t, up ? .3 : .2, up ? 'triangle' : 'sine', .03);
+}
+
+/* ---------- Player input ---------- */
+let mode = 'home', input = 'mic', ptr = null, keyM = null, keyOn = false, floor = .001, recent = [], lastOn = -9, held = null;
+function readPitch(ref) {
+  let m = null;
+  if (input === 'touch') {
+    m = ptr ?? (keyOn ? keyM : null);
+    if (whistle) {
+      whistle.g.gain.setTargetAtTime(m == null ? 0 : .1, ctx.currentTime, .015);
+      if (m != null) whistle.o.frequency.setTargetAtTime(hz(m + 24), ctx.currentTime, .012);
+    }
+    return m;
+  }
+  analyser.getFloatTimeDomainData(buf);
+  const p = detectPitch(buf, ctx.sampleRate);
+  if (p.clarity < .5) floor = Math.min(.02, floor*.97 + p.rms*.03);
+  if (p.clarity > .82 && p.rms > Math.max(.0015, floor*1.6)) {
+    recent.push(69 + 12*Math.log2(p.f / 440)); if (recent.length > 3) recent.shift();
+    m = [...recent].sort((a, b) => a - b)[recent.length >> 1];
+    held = m; lastOn = ctx.currentTime;
+  } else if (ctx.currentTime - lastOn < .05) m = held; // ride over a tiny dropout
+  else recent = [];
+  return m == null ? null : foldTo(m, ref);
+}
+
+/* ---------- Game state ---------- */
+let score, streak, maxStreak, lean, leanN, lastJ, trail = [], pops = [], bird = {m: 0, on: false, ok: false}, freshAt = -9;
+function reset() {
+  buildChart(); score = streak = maxStreak = lean = leanN = 0; lastJ = -9; trail = []; pops = []; hud();
+}
+const mult = () => Math.min(4, 1 + Math.floor(streak / 8));
+function hud() { $('hScore').textContent = score.toLocaleString(); $('hStreak').textContent = streak; $('hMult').textContent = '×' + mult(); }
+function judge(tj, m) {
+  const dt = Math.min(.1, Math.max(0, tj - lastJ)); lastJ = tj;
+  const n = tj >= 0 && tj < total ? noteAt(tj) : null;
+  let ok = false;
+  if (n && m != null) {
+    const c = (m - n.m) * 100;
+    if (Math.abs(c) < 200) { lean += c; leanN++; }
+    if (Math.abs(c) <= tol()) {
+      ok = true; n.hit += dt;
+      const s = n.seg.at(-1), a = Math.max(n.t, tj - dt);
+      if (s && a - s[1] < .04) s[1] = tj; else n.seg.push([a, tj]);
+    }
+  }
+  for (const d of notes) if (!d.done && tj >= d.end) {
+    d.done = true;
+    const cov = Math.min(1, d.hit / ((d.end - d.t) * .75)); // a quarter of each note is free, for sliding between pitches
+    d.grade = cov >= .9 ? 'Perfect' : cov >= .5 ? 'Good' : cov >= .2 ? 'Close' : 'Miss';
+    if (cov >= .5) { streak++; maxStreak = Math.max(maxStreak, streak); } else streak = 0;
+    score += Math.round(100 * d.beats * cov) * mult();
+    pops.push({m: d.m, text: d.grade, at: performance.now()});
+    hud();
+  }
+  return ok;
+}
+
+/* ---------- Screens ---------- */
+function go(next) {
+  mode = next;
+  const pane = {home:'home', warm:'warm', cal:'cal', paused:'paused', done:'done'}[next];
+  for (const s of document.querySelectorAll('#panel section')) s.hidden = s.id !== pane;
+  $('panel').hidden = !pane;
+  $('hud').hidden = !['play','paused','done'].includes(next);
+  $('pause').hidden = next !== 'play';
+  document.body.classList.toggle('touch', input === 'touch' && next !== 'home');
+}
+function fail(e) {
+  const why = {
+    NotAllowedError: 'The microphone is blocked here. Open this page in its own browser tab and allow the microphone when asked.',
+    NotFoundError: 'No microphone found. Plug one in, then try again.',
+    NotReadableError: 'Another app is using the microphone. Close it, then try again.',
+    Insecure: 'The browser only shares the microphone on https or localhost pages. Open the game from one of those.'
+  }[e.name] || 'The microphone did not start. Reload the page and try again.';
+  $('err').textContent = why + ' You can still play by touch.'; $('err').hidden = false;
+}
+async function enter(kind) {
+  $('err').hidden = true; save();
+  // iOS mutes web audio with the silent switch unless the page says it is media.
+  if (navigator.audioSession) try { navigator.audioSession.type = kind === 'mic' || stream ? 'play-and-record' : 'playback'; } catch {}
+  try { await boot(); if (kind === 'mic' && !stream) await openMic(); } catch (e) { return fail(e); }
+  input = kind;
+  if (kind === 'touch' && !whistle) {
+    const o = ctx.createOscillator(), g = ctx.createGain(); g.gain.value = 0;
+    o.connect(g).connect(out); o.start(); whistle = {o, g};
+  }
+  reset(); keyM = wires[1];
+  $('warmTip').textContent = kind === 'mic'
+    ? 'Whistle any note and the bird should follow. Headphones keep the music out of your microphone, and wired ones have the least delay.'
+    : 'You should have just heard three quick notes. If not, turn up the volume and switch off silent mode. Press and hold on the sky to whistle, and slide up or down to change the note. On a keyboard, hold Space and use the up and down arrows.';
+  [0, 4, 7].forEach((s, i) => tone(out, tonic() + 12 + s, ctx.currentTime + .08 + i*.13, .16, .3)); // you should hear this
+  go('warm');
+}
+function startSong() { ctx.resume(); save(); reset(); playSong(); go('play'); }
+function pause() { if (mode === 'play') { ctx.suspend(); go('paused'); } }
+function finish() {
+  stopSong();
+  const hits = notes.filter(n => n.grade === 'Perfect' || n.grade === 'Good').length, share = hits / notes.length;
+  const record = score > best; if (record) { best = score; save(); }
+  $('dTitle').textContent = share > .9 ? 'That was beautiful' : share > .65 ? 'Nicely whistled' : share > .35 ? 'Getting there' : 'Rough flight';
+  $('dScore').textContent = score.toLocaleString(); $('dBest').textContent = best.toLocaleString();
+  $('dNotes').textContent = `${hits} of ${notes.length}`; $('dStreak').textContent = maxStreak;
+  const c = leanN ? Math.round(lean / leanN) : 0;
+  $('dLean').textContent = !leanN ? 'No whistle came through. Check the microphone in the warm-up.'
+    : Math.abs(c) < 8 ? 'Your pitch was centered, neither high nor low.'
+    : `You ran ${Math.abs(c)} cents ${c > 0 ? 'high' : 'low'} on average. 100 cents is one semitone.`;
+  go('done');
+}
+
+/* Timing check: beeps out, chirps in, take the median gap. */
+let cal = null;
+function startCal() {
+  const at = Array.from({length: 8}, (_, i) => ctx.currentTime + .8 + i*.7);
+  at.forEach(t => tone(out, 64, t, .1, .4, 'sine', .004));
+  cal = {at, gaps: Array(8).fill(null), was: true};
+  $('calTip').textContent = 'Make one short chirp on each beep.';
+  $('dots').innerHTML = '<i></i>'.repeat(8); go('cal');
+}
+function runCal(on) {
+  const now = ctx.currentTime, dots = $('dots').children;
+  cal.at.forEach((t, i) => dots[i].classList.toggle('beat', now - outLat() > t));
+  if (on && !cal.was) cal.at.forEach((t, i) => { const g = now - t; if (g > -.1 && g < .5 && cal.gaps[i] == null) { cal.gaps[i] = g; dots[i].classList.add('got'); } });
+  cal.was = on;
+  if (now > cal.at[7] + .7) {
+    const g = cal.gaps.filter(x => x != null).sort((a, b) => a - b);
+    cal = null;
+    if (g.length < 4) { $('warmTip').textContent = `Only ${g.length} chirps came through, so the timing is unchanged. Try again a little louder.`; }
+    else {
+      $('lag').value = Math.round((g[g.length >> 1] - outLat()) * 1000); showLag(); save();
+      $('warmTip').textContent = `Timing set to ${$('lag').value} ms from ${g.length} chirps.`;
+    }
+    go('warm');
+  }
+}
+
+/* ---------- Drawing ---------- */
+const cv = $('cv'), g = cv.getContext('2d'), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+let W = 0, H = 0;
+const sizer = new ResizeObserver(() => {
+  const r = cv.parentElement.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1);
+  W = r.width; H = r.height; cv.width = W*d; cv.height = H*d; g.setTransform(d, 0, 0, d, 0, 0);
+});
+sizer.observe(cv.parentElement);
+const C = {ink:'#06343f', cream:'#fdf6e3', sun:'#ffd23e', poppy:'#ff5535'};
+const yOf = m => H*.95 - (m - lo) / (hi - lo) * H*.9;
+const mOf = y => lo + (H*.95 - y) / (H*.9) * (hi - lo);
+const font = (px, w = 700) => g.font = `${w} ${px}px Grandstander,"Trebuchet MS",sans-serif`;
+
+function hills(base, amp, step, color, shift) {
+  g.fillStyle = color; g.beginPath(); g.moveTo(-10, H + 10);
+  for (let x = -10; x <= W + 20; x += 10) g.lineTo(x, H*base - Math.sin((x + shift)/step)*amp - Math.sin((x + shift)/(step*.43) + 2)*amp*.4);
+  g.lineTo(W + 20, H + 10); g.fill();
+}
+function cloud(x, y, s) {
+  g.beginPath(); g.ellipse(x, y, 46*s, 12*s, 0, 0, 7); g.ellipse(x - 14*s, y - 10*s, 18*s, 14*s, 0, 0, 7); g.ellipse(x + 12*s, y - 13*s, 22*s, 18*s, 0, 0, 7); g.fill();
+}
+function drawBird(x, y, s, on, ok, time) {
+  const flap = on ? Math.sin(time*(ok ? 22 : 13)) : Math.sin(time*4)*.35;
+  g.save(); g.translate(x, y); g.scale(s, s); g.lineJoin = 'round';
+  g.fillStyle = '#c93517'; // tail
+  g.beginPath(); g.moveTo(-13, -1); g.lineTo(-34, -9); g.lineTo(-30, -1); g.lineTo(-35, 6); g.lineTo(-12, 7); g.fill();
+  g.fillStyle = C.poppy; g.beginPath(); g.ellipse(0, 1, 18, 13, -.12, 0, 7); g.fill();   // body
+  g.beginPath(); g.arc(13, -8, 10.5, 0, 7); g.fill();                                       // head
+  g.beginPath(); g.moveTo(5, -15); g.lineTo(3, -25); g.lineTo(15, -18); g.fill();           // crest
+  g.fillStyle = '#ffd9b8'; g.beginPath(); g.ellipse(6, 6, 11, 7, -.25, 0, 7); g.fill();     // belly
+  g.fillStyle = '#f0a500'; const o = on ? 4 : .8;                                           // beak opens when you whistle
+  g.beginPath(); g.moveTo(21, -11); g.lineTo(33, -9 - o); g.lineTo(22, -7); g.fill();
+  g.beginPath(); g.moveTo(21, -8); g.lineTo(31, -6 + o); g.lineTo(20, -4); g.fill();
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(15.5, -10, 3.6, 0, 7); g.fill();
+  g.fillStyle = C.ink; g.beginPath(); g.arc(16.6, -10, 2, 0, 7); g.fill();
+  g.save(); g.translate(-3, -2); g.rotate(-.35); g.scale(1, flap);                          // wing
+  g.fillStyle = '#d93d1c'; g.beginPath(); g.moveTo(9, 0); g.quadraticCurveTo(-2, -30, -20, -26); g.quadraticCurveTo(-15, -8, -9, 1); g.fill(); g.restore();
+  g.restore();
+}
+function draw(t, time) {
+  if (!W) return;
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#2fa9b4'); sky.addColorStop(1, '#d3eedb');
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  const drift = calm ? 0 : t*spb*14;
+  g.fillStyle = '#fff3c4'; g.beginPath(); g.arc(W*.8, H*.64, Math.min(W, H)*.17, 0, 7); g.fill();
+  g.fillStyle = 'rgba(255,255,255,.5)';
+  for (const [a, b, s] of [[.15,.16,1],[.62,.1,1.3],[1.02,.3,.9]]) cloud(((a*W*1.2 - drift*.6) % (W*1.3) + W*1.3) % (W*1.3) - W*.12, H*b, s);
+  hills(.86, H*.05, 120, '#8fcdb8', drift*1.2); hills(.95, H*.045, 80, '#5fb09f', drift*2.4);
+
+  const small = W < 600, hitX = W * (small ? .24 : .2), pps = (W - hitX) / ((small ? 4.2 : 8) * spb), X = s => hitX + (s - t)*pps;
+  // poles mark the bars, wires mark the notes
+  g.fillStyle = 'rgba(6,52,63,.34)';
+  for (const b of bars) { const x = X(b) - 7; if (x > -40 && x < W + 40) { g.fillRect(x - 3, yOf(wires.at(-1)) - 26, 6, H); g.fillRect(x - 19, yOf(wires.at(-1)) - 14, 38, 5); } }
+  g.strokeStyle = 'rgba(6,52,63,.45)';
+  for (const w of wires) { g.lineWidth = (w - tonic()) % 12 ? 1 : 2.2; g.beginPath(); g.moveTo(0, yOf(w)); g.lineTo(W, yOf(w)); g.stroke(); }
+
+  // a note is drawn exactly as tall as the pitch range that counts
+  const h = Math.max(12, tol()/50 * H*.9/(hi - lo));
+  if (mode !== 'warm' && mode !== 'cal') for (const n of notes) {
+    const x = X(n.t), w = (n.end - n.t)*pps - 5;
+    if (x > W || x + w < 0) continue;
+    const y = yOf(n.m) - h/2, r = Math.min(h/2, 10);
+    g.save(); g.beginPath(); g.roundRect(x, y, w, h, r); g.fillStyle = n.done && (n.grade === 'Miss' || n.grade === 'Close') ? '#4b8089' : C.ink; g.fill(); g.clip();
+    g.fillStyle = C.sun; for (const [a, b] of n.seg) g.fillRect(X(a), y, (b - a)*pps + 1, h);
+    g.restore();
+    const px = Math.min(17, h*.8); if (px >= 10 && x + 8 > 0) {
+      font(px, 700); g.textBaseline = 'middle'; g.textAlign = 'left';
+      g.fillStyle = n.seg.length && n.seg[0][0] - n.t < .12 ? C.ink : C.cream; g.fillText(nameOf(n.m), x + 8, yOf(n.m) + 1);
+    }
+  }
+  g.strokeStyle = C.cream; g.lineWidth = 3; g.setLineDash([2, 9]); g.lineCap = 'round';
+  g.beginPath(); g.moveTo(hitX, 6); g.lineTo(hitX, H - 6); g.stroke(); g.setLineDash([]);
+
+  // pitch trail
+  g.lineWidth = 4;
+  for (let i = 1; i < trail.length; i++) {
+    const a = trail[i-1], b = trail[i];
+    if (b.t - a.t > .09 || Math.abs(a.m - b.m) > 3) continue;
+    g.strokeStyle = b.ok ? C.ink : C.poppy; g.beginPath(); g.moveTo(X(a.t), yOf(a.m)); g.lineTo(X(b.t), yOf(b.m)); g.stroke();
+  }
+  const bob = bird.on || calm ? 0 : Math.sin(time*2.4)*3, by = Math.max(24, Math.min(H - 18, yOf(bird.m) + bob)), bs = Math.max(.8, Math.min(1.25, H/380));
+  if (bird.on && bird.ok) { g.strokeStyle = C.sun; g.lineWidth = 3; for (const k of [1, 2]) { g.beginPath(); g.arc(hitX + 24*bs, by - 8, 14 + k*8, -.6, .5); g.stroke(); } }
+  drawBird(hitX - 4, by, bs, bird.on, bird.ok, time);
+  if (bird.hint) { font(17, 900); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = C.ink; g.fillText(bird.hint, hitX - 4, bird.hint === 'Too high' ? Math.max(14, by - 42*bs) : Math.min(H - 12, by + 34*bs)); }
+
+  pops = pops.filter(p => performance.now() - p.at < 650);
+  for (const p of pops.slice(-2)) {
+    const k = (performance.now() - p.at)/650; font(19, 900); g.textAlign = 'left'; g.textBaseline = 'middle'; g.globalAlpha = 1 - k*k;
+    g.fillStyle = C.ink; g.fillText(p.text, Math.max(8, hitX - 34*bs - g.measureText(p.text).width), Math.max(16, yOf(p.m) - h/2 - 14 - (calm ? 0 : k*16))); g.globalAlpha = 1;
+  }
+  if (mode === 'play' && t < 0) { font(Math.min(120, H*.3), 900); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = C.cream; g.fillText(Math.min(4, Math.ceil(-t/spb)), W*.6, H*.3); }
+}
+
+/* ---------- Loop ---------- */
+let shown = 0, prev = performance.now(), attract = 2.2;
+function frame(ms) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, (ms - prev)/1000); prev = ms;
+  const time = ms/1000;
+  if (mode === 'home') { // the bird plays itself behind the menu
+    if (!calm) attract += dt;
+    if (attract > total) { attract = 0; buildChart(); trail = []; }
+    const n = noteAt(attract);
+    bird.m += (n.m - bird.m) * (bird.m ? Math.min(1, dt*22) : 1);
+    bird.on = bird.ok = true; bird.hint = '';
+    for (const k of notes) k.seg = k.t < attract ? [[k.t, Math.min(k.end, attract)]] : [];
+    trail.push({t: attract, m: bird.m, ok: true}); if (trail.length > 120) trail.shift();
+    shown = attract;
+  } else if (mode === 'warm' || mode === 'cal') {
+    const m = readPitch((lo + hi)/2); shown += dt;
+    bird.on = bird.ok = m != null; bird.hint = '';
+    if (m != null) { bird.m += (m - bird.m)*.5; trail.push({t: shown, m: bird.m, ok: true}); if (trail.length > 200) trail.shift(); }
+    if (mode === 'cal') runCal(m != null);
+    else if (m != null) { $('heard').textContent = `Hearing ${nameOf(m)}`; freshAt = time; }
+    else if (time - freshAt > .6) $('heard').textContent = input === 'mic' ? 'Listening…' : 'Press and hold the sky';
+  } else if (mode === 'play') {
+    const t = ctx.currentTime - t0 - outLat(), tj = t - (input === 'mic' ? lag() : 0), n = noteAt(tj);
+    const m = readPitch(n.m), ok = judge(tj, m);
+    bird.on = m != null; bird.ok = ok; bird.hint = '';
+    if (m != null) {
+      bird.m += (m - bird.m)*.55;
+      trail.push({t: tj, m, ok}); if (trail.length > 400) trail.shift();
+      if (!ok && tj > 0 && tj - n.t > .15) bird.hint = m > n.m ? 'Too high' : 'Too low';
+    }
+    shown = t;
+    if (tj > total + .7) finish();
+  }
+  draw(shown, time);
+}
+requestAnimationFrame(frame);
+
+/* ---------- Controls ---------- */
+$('goMic').onclick = () => enter('mic');
+$('goTouch').onclick = () => enter('touch');
+$('start').onclick = $('restart').onclick = $('again').onclick = startSong;
+$('calib').onclick = startCal;
+$('calStop').onclick = () => { cal = null; go('warm'); };
+$('pause').onclick = pause;
+$('resume').onclick = async () => { await ctx.resume(); go('play'); };
+for (const b of document.querySelectorAll('.back')) b.onclick = () => { stopSong(); ctx?.resume(); whistle?.g.gain.setTargetAtTime(0, ctx.currentTime, .01); reset(); attract = 0; go('home'); };
+$('lag').oninput = () => { showLag(); save(); };
+for (const id of ['speed','tol','key','guide']) $(id).onchange = () => { save(); buildChart(); trail = []; };
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+
+const aim = e => {
+  const y = e.clientY - cv.getBoundingClientRect().top, m = mOf(y), w = wires.reduce((a, b) => Math.abs(b - m) < Math.abs(a - m) ? b : a);
+  ptr = Math.abs(w - m) < .5 ? w + (w === m ? 0 : (m - w)*.3) : m; // light pull toward the wires: a finger is blunter than a whistle
+};
+cv.onpointerdown = e => { if (input === 'touch' && mode !== 'home') { cv.setPointerCapture(e.pointerId); aim(e); } };
+cv.onpointermove = e => { if (ptr != null) aim(e); };
+cv.onpointerup = cv.onpointercancel = () => ptr = null;
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' || e.key === 'p') return pause();
+  if (input !== 'touch' || mode !== 'play') return;
+  if (e.key === ' ') { keyOn = true; e.preventDefault(); }
+  if (e.key === 'ArrowUp') { keyM = wires.find(w => w > keyM) ?? keyM; e.preventDefault(); }
+  if (e.key === 'ArrowDown') { keyM = wires.findLast(w => w < keyM) ?? keyM; e.preventDefault(); }
+});
+addEventListener('keyup', e => { if (e.key === ' ') keyOn = false; });
+
+// Handy from the console while you tinker.
+window.whistleAlong = {detectPitch, get state() { return {mode, score, streak, maxStreak, notes, t0, now: ctx?.currentTime, bird, lean: leanN ? lean/leanN : 0}; }};
+}
+</script>
+</body>
+</html>
